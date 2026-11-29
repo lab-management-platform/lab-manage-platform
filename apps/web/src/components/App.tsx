@@ -333,6 +333,7 @@ export function App() {
               onStockIn={lab.stockIn}
               onReturnLoan={lab.returnLoan}
               onCreateCategory={lab.createInventoryCategory}
+              onCreateMaterial={lab.createMaterial}
               onReviewApplication={lab.reviewApplication}
             />
           ) : null}

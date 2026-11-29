@@ -37,6 +37,16 @@ interface InventoryPageProps {
     serialRequired: boolean;
     dynamicSchema: Record<string, unknown>;
   }) => Promise<void>;
+  onCreateMaterial: (payload: {
+    name: string;
+    spec: string;
+    stock: number;
+    warnStock: number;
+    unit: string;
+    location: string;
+    manager?: string;
+    categoryId: string;
+  }) => Promise<void>;
   onReviewApplication: (
     applicationId: string,
     action: "approve" | "reject",
@@ -58,6 +68,7 @@ export function InventoryPage({
   onStockIn,
   onReturnLoan,
   onCreateCategory,
+  onCreateMaterial,
   onReviewApplication
 }: InventoryPageProps) {
   const [selectedMaterialId, setSelectedMaterialId] = useState(materials[0]?.id ?? "");
@@ -73,6 +84,16 @@ export function InventoryPage({
     quantityMode: "quantity" as "quantity" | "serialized",
     serialRequired: false,
     dynamicFields: ""
+  });
+  const [materialDraft, setMaterialDraft] = useState({
+    name: "",
+    spec: "",
+    categoryId: "",
+    unit: "",
+    stock: 0,
+    warnStock: 2,
+    location: "",
+    manager: ""
   });
 
   const visibleMaterials = useMemo(
@@ -113,6 +134,138 @@ export function InventoryPage({
           <small>等待管理员/教授处理</small>
         </article>
       </div>
+
+      {actor.permissions.includes("inventory:stock") ? (
+        <SectionCard title="新增物资 / 器材" eyebrow="Add material">
+          <form
+            className="inventory-category-form"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              await onCreateMaterial({
+                name: materialDraft.name.trim(),
+                spec: materialDraft.spec.trim(),
+                categoryId: materialDraft.categoryId || categories[0]?.id || "category-consumable",
+                unit: materialDraft.unit.trim(),
+                stock: materialDraft.stock,
+                warnStock: materialDraft.warnStock,
+                location: materialDraft.location.trim(),
+                manager: materialDraft.manager.trim() || undefined
+              });
+              setMaterialDraft({
+                name: "",
+                spec: "",
+                categoryId: "",
+                unit: "",
+                stock: 0,
+                warnStock: 2,
+                location: "",
+                manager: ""
+              });
+            }}
+          >
+            <label>
+              物资名称
+              <input
+                required
+                value={materialDraft.name}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({ ...current, name: event.target.value }))
+                }
+                placeholder="例如 示波器探头"
+              />
+            </label>
+            <label>
+              规格型号
+              <input
+                required
+                value={materialDraft.spec}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({ ...current, spec: event.target.value }))
+                }
+                placeholder="例如 100MHz / 1x-10x"
+              />
+            </label>
+            <label>
+              所属类别
+              <select
+                value={materialDraft.categoryId || categories[0]?.id || "category-consumable"}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({ ...current, categoryId: event.target.value }))
+                }
+              >
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.name}（{category.returnRequired ? "需归还" : "不归还"}）
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              单位
+              <input
+                required
+                value={materialDraft.unit}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({ ...current, unit: event.target.value }))
+                }
+                placeholder="例如 盒 / 块 / 根 / 台"
+              />
+            </label>
+            <label>
+              初始库存
+              <input
+                type="number"
+                min={0}
+                required
+                value={materialDraft.stock}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({
+                    ...current,
+                    stock: Math.max(0, Number(event.target.value) || 0)
+                  }))
+                }
+              />
+            </label>
+            <label>
+              低库存预警值
+              <input
+                type="number"
+                min={0}
+                required
+                value={materialDraft.warnStock}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({
+                    ...current,
+                    warnStock: Math.max(0, Number(event.target.value) || 0)
+                  }))
+                }
+              />
+            </label>
+            <label>
+              存放位置
+              <input
+                required
+                value={materialDraft.location}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({ ...current, location: event.target.value }))
+                }
+                placeholder="例如 B-02 测试仪器柜"
+              />
+            </label>
+            <label>
+              负责人（可选）
+              <input
+                value={materialDraft.manager}
+                onChange={(event) =>
+                  setMaterialDraft((current) => ({ ...current, manager: event.target.value }))
+                }
+                placeholder="留空默认为当前账号"
+              />
+            </label>
+            <button className="primary-button">新增物资</button>
+          </form>
+        </SectionCard>
+      ) : null}
 
       {actor.permissions.includes("inventory:stock") ? (
         <SectionCard title="类别规则管理" eyebrow="Category rules">

@@ -102,6 +102,17 @@ interface StockInRequest {
   remark?: string;
 }
 
+interface CreateMaterialRequest {
+  name: string;
+  spec: string;
+  stock?: number;
+  warnStock?: number;
+  unit: string;
+  location: string;
+  manager?: string;
+  categoryId?: string;
+}
+
 interface InventoryRepository {
   initialize(): Promise<void>;
   getSummary(): Promise<{
@@ -115,6 +126,9 @@ interface InventoryRepository {
     input: InventoryCategoryRequest
   ): Promise<InventoryCategory | { error: string; status: number }>;
   listMaterials(): Promise<Material[]>;
+  createMaterial(
+    input: CreateMaterialRequest & { actorId: string; defaultManager: string }
+  ): Promise<Material | { error: string; status: number }>;
   listApplications(): Promise<InventoryApplication[]>;
   listStockMovements(): Promise<StockMovement[]>;
   listLoans(): Promise<InventoryLoan[]>;
@@ -286,6 +300,46 @@ class MemoryInventoryRepository implements InventoryRepository {
 
   async listMaterials(): Promise<Material[]> {
     return this.materials;
+  }
+
+  async createMaterial(
+    input: CreateMaterialRequest & { actorId: string; defaultManager: string }
+  ): Promise<Material | { error: string; status: number }> {
+    const resolvedCategoryId = input.categoryId?.trim() || "category-consumable";
+    const category = this.categories.find((item) => item.id === resolvedCategoryId);
+    if (!category) {
+      return { status: 400, error: "Inventory category not found" };
+    }
+    const stock = input.stock ?? 0;
+    const warnStock = input.warnStock ?? 0;
+    const material: Material = {
+      id: `m-${randomUUID().slice(0, 8)}`,
+      name: input.name,
+      spec: input.spec,
+      stock,
+      warnStock,
+      unit: input.unit,
+      location: input.location,
+      manager: input.manager?.trim() || input.defaultManager,
+      categoryId: category.id,
+      categoryName: category.name,
+      returnRequired: category.returnRequired,
+      serialRequired: category.serialRequired
+    };
+    this.materials.push(material);
+    if (stock > 0) {
+      this.stockMovements.unshift({
+        id: randomUUID(),
+        materialId: material.id,
+        materialName: material.name,
+        operatorId: input.actorId,
+        quantity: stock,
+        type: "stock_in",
+        remark: "新增物资初始入库",
+        createdAt: new Date().toISOString()
+      });
+    }
+    return structuredClone(material);
   }
 
   async listApplications(): Promise<InventoryApplication[]> {
@@ -771,6 +825,96 @@ class PostgresInventoryRepository implements InventoryRepository {
     }));
   }
 
+  async createMaterial(
+    input: CreateMaterialRequest & { actorId: string; defaultManager: string }
+  ): Promise<Material | { error: string; status: number }> {
+    const resolvedCategoryId = input.categoryId?.trim() || "category-consumable";
+    const stock = input.stock ?? 0;
+    const warnStock = input.warnStock ?? 0;
+    const manager = input.manager?.trim() || input.defaultManager;
+    const id = `m-${randomUUID().slice(0, 8)}`;
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const categoryResult = await client.query<{
+        id: string;
+        name: string;
+        return_required: boolean;
+        serial_required: boolean;
+      }>(
+        `SELECT id, name, return_required, serial_required
+         FROM inventory.item_category
+         WHERE id = $1 AND active = true`,
+        [resolvedCategoryId]
+      );
+      const category = categoryResult.rows[0];
+      if (!category) {
+        await client.query("ROLLBACK");
+        return { status: 400, error: "Inventory category not found" };
+      }
+
+      const inserted = await client.query<{
+        id: string;
+        name: string;
+        spec: string;
+        stock: number;
+        warn_stock: number;
+        unit: string;
+        location: string;
+        manager: string;
+        category_id: string | null;
+      }>(
+        `INSERT INTO inventory.material
+          (id, name, spec, stock, warn_stock, unit, location, manager, category_id, manager_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id, name, spec, stock, warn_stock, unit, location, manager, category_id`,
+        [
+          id,
+          input.name,
+          input.spec,
+          stock,
+          warnStock,
+          input.unit,
+          input.location,
+          manager,
+          category.id,
+          input.actorId
+        ]
+      );
+      if (stock > 0) {
+        await client.query(
+          `INSERT INTO inventory.stock_movement
+            (id, material_id, operator_id, quantity, type, remark)
+           VALUES ($1, $2, $3, $4, 'stock_in', '新增物资初始入库')`,
+          [randomUUID(), id, input.actorId, stock]
+        );
+      }
+      await client.query("COMMIT");
+
+      const row = inserted.rows[0]!;
+      return {
+        id: row.id,
+        name: row.name,
+        spec: row.spec,
+        stock: row.stock,
+        warnStock: row.warn_stock,
+        unit: row.unit,
+        location: row.location,
+        manager: row.manager,
+        categoryId: row.category_id ?? undefined,
+        categoryName: category.name,
+        returnRequired: category.return_required,
+        serialRequired: category.serial_required
+      };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async listApplications(): Promise<InventoryApplication[]> {
     const result = await this.pool.query(
       "SELECT * FROM inventory.application ORDER BY created_at DESC"
@@ -1219,6 +1363,12 @@ export const inventoryPlugin: PluginManifest = {
       summary: "获取耗材列表"
     },
     {
+      method: "POST",
+      path: "/inventory/materials",
+      permission: "inventory:stock",
+      summary: "管理员新增物资或器材"
+    },
+    {
       method: "GET",
       path: "/inventory/categories",
       permission: "inventory:read",
@@ -1305,6 +1455,65 @@ export const inventoryPlugin: PluginManifest = {
           permission: "inventory:read",
           summary: "获取耗材列表",
           handler: async () => ({ body: await repository.listMaterials() })
+        },
+        {
+          method: "POST",
+          path: "/inventory/materials",
+          permission: "inventory:stock",
+          summary: "管理员新增物资或器材",
+          handler: async ({ actor, body }) => {
+            if (!actor) return { status: 401, body: { error: "Unauthorized" } };
+            const request = body as Partial<CreateMaterialRequest>;
+            const name = request.name?.trim();
+            const spec = request.spec?.trim();
+            const unit = request.unit?.trim();
+            const location = request.location?.trim();
+            if (!name || !spec || !unit || !location) {
+              return {
+                status: 400,
+                body: { error: "name, spec, unit and location are required" }
+              };
+            }
+            const stock = request.stock ?? 0;
+            const warnStock = request.warnStock ?? 0;
+            if (!Number.isInteger(stock) || stock < 0) {
+              return { status: 400, body: { error: "stock must be a non-negative integer" } };
+            }
+            if (!Number.isInteger(warnStock) || warnStock < 0) {
+              return { status: 400, body: { error: "warnStock must be a non-negative integer" } };
+            }
+
+            const material = await repository.createMaterial({
+              name,
+              spec,
+              stock,
+              warnStock,
+              unit,
+              location,
+              manager: request.manager?.trim(),
+              categoryId: request.categoryId?.trim(),
+              actorId: actor.id,
+              defaultManager: actor.displayName?.trim() || actor.username || "实验室管理员"
+            });
+            if (isRepositoryError(material)) {
+              return { status: material.status, body: { error: material.error } };
+            }
+
+            await context.audit.record({
+              actorId: actor.id,
+              action: "inventory.material.created",
+              targetType: "inventory_material",
+              targetId: material.id,
+              occurredAt: new Date().toISOString(),
+              metadata: {
+                name: material.name,
+                categoryId: material.categoryId ?? "",
+                stock: material.stock
+              }
+            });
+
+            return { status: 201, body: material };
+          }
         },
         {
           method: "GET",
