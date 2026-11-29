@@ -462,6 +462,30 @@ export function useLabData(
       setMessage("物资类别已创建。");
       await refreshAll();
     },
+    async createMaterial(payload: {
+      name: string;
+      spec: string;
+      stock: number;
+      warnStock: number;
+      unit: string;
+      location: string;
+      manager?: string;
+      categoryId: string;
+    }) {
+      if (!token) return;
+      setLoading(true);
+      try {
+        await fetch(`${apiBase}/inventory/materials`, {
+          method: "POST",
+          headers: toAuthorization(token),
+          body: JSON.stringify(payload)
+        }).then(parseResponse<Material>);
+        setMessage("物资已新增。");
+        await refreshAll();
+      } finally {
+        setLoading(false);
+      }
+    },
     async reviewApplication(applicationId: string, action: "approve" | "reject", remark: string) {
       if (!token) return;
       setLoading(true);

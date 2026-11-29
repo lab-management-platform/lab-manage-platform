@@ -110,6 +110,48 @@ describe("api integration", () => {
     );
   });
 
+  it("allows inventory administrators to create a material and records initial stock", async () => {
+    const suffix = Date.now();
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/v1/inventory/materials",
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        name: `示波器探头${suffix}`,
+        spec: "100MHz / 1x-10x",
+        stock: 5,
+        warnStock: 2,
+        unit: "根",
+        location: "B-02 测试仪器柜",
+        categoryId: "category-equipment"
+      }
+    });
+    expect(created.statusCode).toBe(201);
+    const body = created.json<{
+      id: string;
+      name: string;
+      stock: number;
+      categoryId: string;
+      returnRequired: boolean;
+    }>();
+    expect(body).toEqual(
+      expect.objectContaining({
+        name: `示波器探头${suffix}`,
+        stock: 5,
+        categoryId: "category-equipment",
+        returnRequired: true
+      })
+    );
+
+    const materials = await app.inject({
+      method: "GET",
+      url: "/api/v1/inventory/materials",
+      headers: { authorization: `Bearer ${token}` }
+    });
+    expect(materials.statusCode).toBe(200);
+    expect(materials.json<Array<{ id: string }>>().some((item) => item.id === body.id)).toBe(true);
+  });
+
   it("creates a user, updates role, and removes the user through HTTP contracts", async () => {
     const suffix = Date.now();
     const created = await app.inject({
